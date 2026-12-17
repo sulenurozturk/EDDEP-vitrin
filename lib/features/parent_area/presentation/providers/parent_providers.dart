@@ -88,9 +88,21 @@ class NotificationCenter {
     );
   }
 
+  Future<void>? _backgrounding;
+
   /// The app moved to the background: deliver now, or hand the notification
   /// to the system for the time the parent set (after quiet hours).
-  Future<void> appBackgrounded() async {
+  ///
+  /// Leaving the app reports both `hidden` and `paused`, so this is called
+  /// twice in a row; a call made while one is still running joins it instead
+  /// of delivering the same notification a second time.
+  Future<void> appBackgrounded() {
+    return _backgrounding ??= _deliverOrArm().whenComplete(
+      () => _backgrounding = null,
+    );
+  }
+
+  Future<void> _deliverOrArm() async {
     if (_state.armedFor != null) return; // already handed to the system
     final DateTime now = _ref.read(clockProvider)();
     final NotificationPlan? plan = preview();

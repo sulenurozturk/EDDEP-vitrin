@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:eddep/features/awakening_sky/domain/opening_seen_repository.dart';
 import 'package:eddep/features/awakening_sky/presentation/awakening_cinema_screen.dart';
 import 'package:eddep/features/awakening_sky/presentation/opening_film_screen.dart';
 import 'package:eddep/features/awakening_sky/presentation/providers/awakening_sky_providers.dart';
@@ -18,6 +19,7 @@ Widget _app(
   FakeIntroVideo film,
   FakeSpeech speech, {
   FakeIntroVideo? classicFilm,
+  InMemoryOpeningSeenRepository? seen,
 }) {
   return ProviderScope(
     overrides: [
@@ -32,6 +34,9 @@ Widget _app(
       ),
       talkVideoPlaybackProvider.overrideWithValue(
         FakeIntroVideo(canPlay: false),
+      ),
+      openingSeenRepositoryProvider.overrideWithValue(
+        seen ?? InMemoryOpeningSeenRepository(),
       ),
       speechServiceProvider.overrideWithValue(speech),
       sceneAudioServiceProvider.overrideWithValue(FakeAudio()),
@@ -61,6 +66,8 @@ Future<void> _unmount(WidgetTester tester) async {
   await tester.pumpWidget(const SizedBox());
   await tester.pump();
 }
+
+Finder get _skip => find.byKey(const ValueKey<String>('skip_opening'));
 
 Finder get _flower => find.bySemanticsLabel('Büyük pembe çiçek');
 
@@ -93,6 +100,56 @@ void main() {
     // The film itself introduced the worlds: the map does not say it again.
     await _advance(tester, const Duration(seconds: 4));
     expect(speech.lines, isEmpty);
+
+    await _unmount(tester);
+    semantics.dispose();
+  });
+
+  testWidgets('the first launch offers no skip, and watching it to the end '
+      'is remembered and releases the film under the map', (tester) async {
+    _size(tester, const Size(540, 960));
+    final FakeIntroVideo film = FakeIntroVideo();
+    final InMemoryOpeningSeenRepository seen = InMemoryOpeningSeenRepository();
+    await tester.pumpWidget(_app(film, FakeSpeech(), seen: seen));
+    await _advance(tester, const Duration(seconds: 1));
+
+    expect(_skip, findsNothing);
+    expect(film.disposed, isFalse);
+
+    await tester.tapAt(const Offset(80, 640));
+    await _advance(tester, const Duration(seconds: 1));
+    expect(find.byType(StoryMapScreen), findsOneWidget);
+    expect(await seen.hasSeenOpening(), isTrue);
+    // The map is up: the film's decoder is let go.
+    expect(film.disposed, isTrue);
+
+    await _unmount(tester);
+  });
+
+  testWidgets('a later launch shows a skip that goes straight to the map', (
+    tester,
+  ) async {
+    _size(tester, const Size(540, 960));
+    final SemanticsHandle semantics = tester.ensureSemantics();
+    final FakeIntroVideo film = FakeIntroVideo();
+    await tester.pumpWidget(
+      _app(
+        film,
+        FakeSpeech(),
+        seen: InMemoryOpeningSeenRepository(seen: true),
+      ),
+    );
+    await _advance(tester, const Duration(seconds: 1));
+
+    expect(_skip, findsOneWidget);
+    expect(find.bySemanticsLabel('Geç'), findsOneWidget);
+    expect(find.byType(StoryMapScreen), findsNothing);
+
+    await tester.tap(_skip);
+    await _advance(tester, const Duration(milliseconds: 500));
+    expect(find.byType(StoryMapScreen), findsOneWidget);
+    expect(_skip, findsNothing);
+    expect(film.disposed, isTrue);
 
     await _unmount(tester);
     semantics.dispose();

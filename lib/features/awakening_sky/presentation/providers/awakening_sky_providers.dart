@@ -6,6 +6,7 @@ import '../../data/audioplayers_scene_audio_service.dart';
 import '../../data/recorded_speech_service.dart';
 import '../../data/tts_speech_service.dart';
 import '../../data/video_player_intro_playback.dart';
+import '../../domain/opening_seen_repository.dart';
 import '../../domain/services/intro_video_playback.dart';
 import '../../domain/services/scene_audio_service.dart';
 import '../../domain/services/speech_service.dart';
@@ -94,3 +95,10 @@ final introVideoPlaybackProvider = Provider.autoDispose<IntroVideoPlayback>((
   ref.onDispose(playback.dispose);
   return playback;
 });
+
+/// Whether the opening film was watched to the end before (a skip is offered
+/// only then). Remembered for this run only until `main` supplies the
+/// device store, like the app's other repositories.
+final openingSeenRepositoryProvider = Provider<OpeningSeenRepository>(
+  (Ref ref) => InMemoryOpeningSeenRepository(),
+);

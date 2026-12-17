@@ -3,10 +3,12 @@ import 'package:eddep/app/router/app_routes.dart';
 import 'package:eddep/features/awakening_sky/presentation/awakening_cinema_screen.dart';
 import 'package:eddep/features/awakening_sky/presentation/providers/awakening_sky_providers.dart';
 import 'package:eddep/features/story_world/data/shared_preferences_story_memory_repository.dart';
+import 'package:eddep/features/story_world/domain/story_scripts.dart';
 import 'package:eddep/features/story_world/domain/story_world.dart';
 import 'package:eddep/features/story_world/presentation/providers/story_providers.dart';
 import 'package:eddep/features/story_world/presentation/screens/story_map_screen.dart';
 import 'package:eddep/features/story_world/presentation/screens/story_player_screen.dart';
+import 'package:eddep/features/story_world/presentation/state/story_player_state.dart';
 import 'package:eddep/features/story_world/presentation/screens/world_page_screen.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -257,6 +259,31 @@ void main() {
     },
   );
 
+  testWidgets('touching a door twice quickly opens its story only once', (
+    tester,
+  ) async {
+    final SemanticsHandle semantics = tester.ensureSemantics();
+    await _pump(
+      tester,
+      location: AppRoutes.worldPage(StoryWorld.prayerGarden),
+    );
+    await _advance(tester, const Duration(seconds: 1));
+
+    await tester.tap(find.bySemanticsLabel('Lila namaz kılıyor'));
+    await tester.tap(find.bySemanticsLabel('Lila namaz kılıyor'));
+    await _advance(tester, const Duration(seconds: 2));
+    expect(find.byType(StoryPlayerScreen), findsOneWidget);
+
+    // One step back is enough to reach the world page again.
+    await tester.tap(find.bySemanticsLabel('Geri dön'));
+    await _advance(tester, const Duration(seconds: 2));
+    expect(find.byType(WorldPageScreen), findsOneWidget);
+    expect(find.byType(StoryPlayerScreen), findsNothing);
+
+    await _unmount(tester);
+    semantics.dispose();
+  });
+
   testWidgets('a door can start a later chapter', (tester) async {
     final SemanticsHandle semantics = tester.ensureSemantics();
     final _App app = await _pump(
@@ -269,6 +296,30 @@ void main() {
     expect(app.router.state.uri.toString(), contains('chapter=2'));
     await _unmount(tester);
     semantics.dispose();
+  });
+
+  testWidgets('a chapter outside the story opens a real chapter, not a crash', (
+    tester,
+  ) async {
+    final int last = StoryScripts.of(StoryId.picnic).chapters.length - 1;
+    for (final (String chapter, int expected) in <(String, int)>[
+      ('99', last),
+      ('-1', 0),
+      ('abc', 0),
+    ]) {
+      final String location = AppRoutes.storyLocation(
+        const StoryRun(StoryId.picnic),
+      ).replaceFirst('chapter=0', 'chapter=$chapter');
+      await _pump(tester, location: location);
+      await _advance(tester, const Duration(milliseconds: 500));
+      expect(tester.takeException(), isNull, reason: 'chapter=$chapter');
+      expect(
+        tester.widget<StoryPlayerScreen>(find.byType(StoryPlayerScreen)).run,
+        StoryRun(StoryId.picnic, chapter: expected),
+        reason: 'chapter=$chapter',
+      );
+      await _unmount(tester);
+    }
   });
 
   testWidgets('earned memories appear on the map and stay after reopening', (

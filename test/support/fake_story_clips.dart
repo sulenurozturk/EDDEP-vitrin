@@ -27,6 +27,15 @@ class FakeStoryClips implements StoryClipService {
   @override
   Future<void> release() async {}
 
+  int pauses = 0;
+  int resumes = 0;
+
+  @override
+  Future<void> pause() async => pauses++;
+
+  @override
+  Future<void> resume() async => resumes++;
+
   @override
   Future<void> dispose() async {}
 }

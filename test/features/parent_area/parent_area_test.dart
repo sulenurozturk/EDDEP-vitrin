@@ -7,7 +7,11 @@ import 'package:eddep/core/settings/settings_providers.dart';
 import 'package:eddep/core/settings/settings_repository.dart';
 import 'package:eddep/core/utils/clock.dart';
 import 'package:eddep/features/awakening_sky/presentation/providers/awakening_sky_providers.dart';
+import 'package:eddep/features/parent_area/data/preferences_adult_gate_repository.dart';
+import 'package:eddep/features/parent_area/domain/adult_gate_repository.dart';
+import 'package:eddep/features/parent_area/domain/adult_gate_state.dart';
 import 'package:eddep/features/parent_area/presentation/providers/parent_providers.dart';
+import 'package:eddep/features/parent_area/presentation/widgets/adult_gate.dart';
 import 'package:eddep/features/parent_area/presentation/screens/parent_history_screen.dart';
 import 'package:eddep/features/parent_area/presentation/screens/parent_home_screen.dart';
 import 'package:eddep/features/parent_area/presentation/widgets/parent_door.dart';
@@ -48,6 +52,7 @@ Future<_App> _pump(
   List<StoryCompletion> history = const <StoryCompletion>[],
   AppSettings settings = const AppSettings(),
   Size size = const Size(600, 1300),
+  AdultGateRepository? gateRepository,
 }) async {
   tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1;
@@ -78,6 +83,9 @@ Future<_App> _pump(
         settingsRepositoryProvider.overrideWithValue(settingsRepository),
         localNotificationServiceProvider.overrideWithValue(notifications),
         clockProvider.overrideWithValue(() => _now),
+        adultGateRepositoryProvider.overrideWithValue(
+          gateRepository ?? InMemoryAdultGateRepository(),
+        ),
       ],
       child: MaterialApp.router(routerConfig: router),
     ),
@@ -111,29 +119,34 @@ Future<void> _holdDoor(WidgetTester tester, Duration hold) async {
   await _advance(tester, const Duration(milliseconds: 400));
 }
 
-/// Reads the multiplication in the open adult check.
-({int answer, List<int> options}) _challenge(WidgetTester tester) {
+/// Reads the multiplication in the open adult check and returns its answer.
+int _challenge(WidgetTester tester) {
   final RegExp pattern = RegExp(r'(\d+) × (\d+) = \?');
   final Text question = tester
       .widgetList<Text>(find.byType(Text))
       .firstWhere((Text t) => pattern.hasMatch(t.data ?? ''));
   final RegExpMatch match = pattern.firstMatch(question.data!)!;
-  final List<int> options = <int>[
-    for (final FilledButton b in tester.widgetList<FilledButton>(
-      find.byType(FilledButton),
-    ))
-      int.parse(((b.child as Text).data)!),
-  ];
-  return (
-    answer: int.parse(match[1]!) * int.parse(match[2]!),
-    options: options,
-  );
+  return int.parse(match[1]!) * int.parse(match[2]!);
+}
+
+/// Types [value] on the number pad and confirms it.
+Future<void> _typeAnswer(WidgetTester tester, int value) async {
+  for (final String digit in '$value'.split('')) {
+    await tester.tap(find.byKey(ValueKey<String>('gate-key-$digit')));
+    await tester.pump();
+  }
+  await tester.tap(find.byKey(const ValueKey<String>('gate-key-ok')));
+}
+
+/// Types an answer that is certainly wrong for the open question.
+Future<void> _typeWrongAnswer(WidgetTester tester) async {
+  await _typeAnswer(tester, _challenge(tester) + 1);
+  await _advance(tester, const Duration(milliseconds: 400));
 }
 
 Future<void> _openParentArea(WidgetTester tester) async {
   await _holdDoor(tester, const Duration(milliseconds: 2200));
-  final ({int answer, List<int> options}) c = _challenge(tester);
-  await tester.tap(find.widgetWithText(FilledButton, '${c.answer}'));
+  await _typeAnswer(tester, _challenge(tester));
   await _advance(tester, const Duration(milliseconds: 600));
 }
 
@@ -157,11 +170,10 @@ void main() {
         expect(find.text('Yetişkin doğrulaması'), findsOneWidget);
         expect(find.byType(ParentHomeScreen), findsNothing);
 
-        final ({int answer, List<int> options}) c = _challenge(tester);
-        expect(c.options, hasLength(4));
-        expect(c.options.toSet(), hasLength(4));
-        expect(c.options, contains(c.answer));
-        await tester.tap(find.widgetWithText(FilledButton, '${c.answer}'));
+        // The answer is typed on a number pad; there is nothing to guess from.
+        expect(find.byKey(const ValueKey<String>('gate-key-7')), findsOneWidget);
+        expect(find.textContaining('çarpmanın sonucunu yazın'), findsOneWidget);
+        await _typeAnswer(tester, _challenge(tester));
         await _advance(tester, const Duration(seconds: 1));
 
         expect(find.byType(ParentHomeScreen), findsOneWidget);
@@ -191,34 +203,74 @@ void main() {
       'wrong answers do not open it; too many make it rest for a minute',
       (tester) async {
         await _pump(tester);
-        for (int attempt = 0; attempt < 3; attempt++) {
-          if (attempt == 0) {
-            await _holdDoor(tester, const Duration(milliseconds: 2200));
-          }
-          final ({int answer, List<int> options}) c = _challenge(tester);
-          final int wrong = c.options.firstWhere((int o) => o != c.answer);
-          await tester.tap(find.widgetWithText(FilledButton, '$wrong'));
-          await _advance(tester, const Duration(milliseconds: 400));
-          expect(find.byType(ParentHomeScreen), findsNothing);
-        }
-        // The third mistake closed the check.
-        expect(find.text('Yetişkin doğrulaması'), findsNothing);
-
         await _holdDoor(tester, const Duration(milliseconds: 2200));
-        expect(
-          find.textContaining('bir dakika sonra tekrar deneyin'),
-          findsOneWidget,
-        );
+        for (int attempt = 0; attempt < 2; attempt++) {
+          await _typeWrongAnswer(tester);
+          expect(find.byType(ParentHomeScreen), findsNothing);
+          expect(find.textContaining('çarpmanın sonucunu yazın'), findsOneWidget);
+        }
+        // The third mistake makes the check rest, calmly, in the same dialog.
+        await _typeWrongAnswer(tester);
+        expect(find.byType(ParentHomeScreen), findsNothing);
+        expect(find.textContaining('Biraz sonra tekrar deneyin'), findsOneWidget);
+        expect(find.textContaining('yaklaşık 1 dakika'), findsOneWidget);
+        expect(find.byKey(const ValueKey<String>('gate-key-7')), findsNothing);
+        await tester.tap(find.text('Vazgeç'));
+        await _advance(tester, const Duration(milliseconds: 400));
+
+        // Still resting a little later.
+        _now = _now.add(const Duration(seconds: 30));
+        await _holdDoor(tester, const Duration(milliseconds: 2200));
+        expect(find.textContaining('Biraz sonra tekrar deneyin'), findsOneWidget);
         await tester.tap(find.text('Vazgeç'));
         await _advance(tester, const Duration(milliseconds: 400));
 
         // After the minute the check works again.
         _now = _now.add(const Duration(minutes: 2));
         await _holdDoor(tester, const Duration(milliseconds: 2200));
-        expect(find.textContaining('işlemi çözün'), findsOneWidget);
+        expect(find.textContaining('çarpmanın sonucunu yazın'), findsOneWidget);
         await _unmount(tester);
       },
     );
+
+    testWidgets('a rest saved earlier still holds after the app restarts', (
+      tester,
+    ) async {
+      await _pump(
+        tester,
+        gateRepository: InMemoryAdultGateRepository(
+          AdultGateState(
+            locks: 1,
+            lockedUntil: DateTime(2026, 9, 30, 12, 4),
+          ),
+        ),
+      );
+      await _holdDoor(tester, const Duration(milliseconds: 2200));
+      expect(find.textContaining('Biraz sonra tekrar deneyin'), findsOneWidget);
+      expect(find.textContaining('yaklaşık 4 dakika'), findsOneWidget);
+      expect(find.byType(ParentHomeScreen), findsNothing);
+      await _unmount(tester);
+    });
+
+    testWidgets('the number pad keys are labelled and large enough', (
+      tester,
+    ) async {
+      final SemanticsHandle semantics = tester.ensureSemantics();
+      await _pump(tester);
+      await _holdDoor(tester, const Duration(milliseconds: 2200));
+      expect(find.bySemanticsLabel('Rakam 5'), findsOneWidget);
+      expect(find.bySemanticsLabel('Son rakamı sil'), findsOneWidget);
+      expect(find.bySemanticsLabel('Cevabı onayla'), findsOneWidget);
+      for (final String key in <String>['0', '5', '9', 'delete', 'ok']) {
+        final Size size = tester.getSize(
+          find.byKey(ValueKey<String>('gate-key-$key')),
+        );
+        expect(size.height, greaterThanOrEqualTo(48));
+        expect(size.width, greaterThanOrEqualTo(48));
+      }
+      await _unmount(tester);
+      semantics.dispose();
+    });
 
     testWidgets('cancelling leaves the map as it was', (tester) async {
       await _pump(tester);

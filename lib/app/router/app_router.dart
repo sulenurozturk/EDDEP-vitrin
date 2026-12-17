@@ -8,6 +8,7 @@ import '../../features/nature_world/presentation/nature_world_screen.dart';
 import '../../features/parent_area/presentation/screens/parent_history_screen.dart';
 import '../../features/parent_area/presentation/screens/parent_home_screen.dart';
 import '../../features/prayer_garden/presentation/prayer_garden_screen.dart';
+import '../../features/story_world/domain/story_scripts.dart';
 import '../../features/story_world/domain/story_world.dart';
 import '../../features/story_world/presentation/screens/story_islands_screen.dart';
 import '../../features/story_world/presentation/screens/story_map_screen.dart';
@@ -109,9 +110,14 @@ GoRouter createAppRouter({
                 final StoryId story = _storyNamed(
                   state.pathParameters['story'],
                 )!;
+                // A chapter outside the story (an old or hand-typed link)
+                // starts at the nearest real chapter instead of crashing.
+                final int lastChapter =
+                    StoryScripts.of(story).chapters.length - 1;
                 final int chapter =
-                    int.tryParse(state.uri.queryParameters['chapter'] ?? '') ??
-                    0;
+                    (int.tryParse(state.uri.queryParameters['chapter'] ?? '') ??
+                            0)
+                        .clamp(0, lastChapter);
                 return _calmPage(
                   state,
                   // One screen per run: going on to the next story starts it.

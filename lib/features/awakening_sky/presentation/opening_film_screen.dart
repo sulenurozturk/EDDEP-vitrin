@@ -51,6 +51,7 @@ class _OpeningFilmScreenState extends ConsumerState<OpeningFilmScreen>
   bool _waitingForTouch = false;
   bool _touched = false;
   bool _mapShown = false;
+  bool _canSkip = false;
 
   @override
   void initState() {
@@ -86,6 +87,14 @@ class _OpeningFilmScreenState extends ConsumerState<OpeningFilmScreen>
   }
 
   Future<void> _boot() async {
+    // Read first (fast, local): a skip is only offered after one full viewing.
+    bool seen = false;
+    try {
+      seen = await ref.read(openingSeenRepositoryProvider).hasSeenOpening();
+    } catch (_) {
+      // Unknown counts as a first launch.
+    }
+    if (!mounted) return;
     bool ok = await _film.prepare();
     if (!mounted) return;
     if (!ok) {
@@ -108,15 +117,18 @@ class _OpeningFilmScreenState extends ConsumerState<OpeningFilmScreen>
     ref.read(mapArtProvider.notifier).use(_edition.mapArt);
     if (_reduceMotion) {
       // No film for those who asked for less movement: straight to the map.
-      setState(() => _mapShown = true);
+      _showMap();
       return;
     }
     // The map picture is the film's last frame: decode it now so the handover
     // never waits for it.
     unawaited(precacheImage(AssetImage(_edition.mapArt.asset), context));
-    setState(() => _ready = true);
+    setState(() {
+      _ready = true;
+      _canSkip = seen;
+    });
     await _film.playUntil(_edition.inviteAt);
-    if (!mounted) return;
+    if (!mounted || _mapShown) return;
     setState(() => _waitingForTouch = true);
     unawaited(_hint.repeat());
   }
@@ -129,19 +141,42 @@ class _OpeningFilmScreenState extends ConsumerState<OpeningFilmScreen>
     _hint.stop();
     unawaited(_sparkles.forward(from: 0));
     await _film.playSegment(_edition.inviteAt, OpeningFilmMoments.playToEnd);
-    if (!mounted) return;
+    if (!mounted || _mapShown) return;
+    // Watched to the end: later launches may skip it.
+    unawaited(ref.read(openingSeenRepositoryProvider).markOpeningSeen());
     // The film ended on the map picture: the live map page takes over without
     // any visible change.
-    setState(() => _mapShown = true);
+    _showMap();
+  }
+
+  /// The grown-up chose to skip: straight to the map, like the film's end.
+  void _skip() {
+    if (_mapShown) return;
+    _hint.stop();
+    _showMap();
+  }
+
+  /// Hands over to the map and lets go of the film: its decoder is not needed
+  /// under the map for the rest of the session.
+  void _showMap() {
+    setState(() {
+      _mapShown = true;
+      _canSkip = false;
+    });
+    _classicKeepAlive?.close();
+    _classicKeepAlive = null;
+    unawaited(_film.dispose());
   }
 
   @override
   Widget build(BuildContext context) {
     if (_failed) return const AwakeningCinemaScreen();
 
-    // Keeps the newest film's (auto-disposed) player alive; [_film] is the one
-    // that plays, the earlier film's after a fallback.
-    ref.watch(openingFilmPlaybackProvider);
+    // Keeps the newest film's (auto-disposed) player alive while the film is
+    // the picture; [_film] is the one that plays, the earlier film's after a
+    // fallback. Once the map is shown the film is no longer watched, so it is
+    // released.
+    if (!_mapShown) ref.watch(openingFilmPlaybackProvider);
     final IntroVideoPlayback film = _film;
     final OpeningFilmEdition edition = _edition;
 
@@ -170,7 +205,9 @@ class _OpeningFilmScreenState extends ConsumerState<OpeningFilmScreen>
                 // the live film.
                 child: RepaintBoundary(
                   child: ExcludeSemantics(
-                    child: _ready ? film.buildView() : const SizedBox(),
+                    child: _ready && !_mapShown
+                        ? film.buildView()
+                        : const SizedBox(),
                   ),
                 ),
               ),
@@ -233,9 +270,69 @@ class _OpeningFilmScreenState extends ConsumerState<OpeningFilmScreen>
                   key: const ValueKey<String>('map'),
                   child: StoryMapScreen(introduced: edition.introducesMap),
                 ),
+              if (_canSkip && !_mapShown)
+                Positioned(
+                  top: 0,
+                  right: 0,
+                  child: SafeArea(
+                    child: Padding(
+                      padding: const EdgeInsets.all(12),
+                      child: _SkipButton(onSkip: _skip),
+                    ),
+                  ),
+                ),
             ],
           );
         },
+      ),
+    );
+  }
+}
+
+/// A small, calm "Geç" button in the top corner, away from the flower and the
+/// child's main touch area.
+class _SkipButton extends StatelessWidget {
+  const _SkipButton({required this.onSkip});
+
+  final VoidCallback onSkip;
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      container: true,
+      button: true,
+      label: 'Geç',
+      hint: 'Açılış filmini atla',
+      excludeSemantics: true,
+      onTap: onSkip,
+      child: GestureDetector(
+        key: const ValueKey<String>('skip_opening'),
+        behavior: HitTestBehavior.opaque,
+        onTap: onSkip,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+          child: Center(
+            widthFactor: 1,
+            heightFactor: 1,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                color: const Color(0x4D27213C),
+                borderRadius: BorderRadius.circular(18),
+              ),
+              child: const Padding(
+                padding: EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+                child: Text(
+                  'Geç',
+                  style: TextStyle(
+                    color: Color(0xCCFFFFFF),
+                    fontSize: 15,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
       ),
     );
   }

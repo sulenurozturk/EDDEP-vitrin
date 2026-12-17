@@ -355,6 +355,20 @@ void main() {
       },
     );
 
+    test(
+      'leaving reports hidden and paused at once: still one notification',
+      () async {
+        container = make();
+        await centre().storyCompleted(_done(StoryId.kite, now));
+        await Future.wait(<Future<void>>[
+          centre().appBackgrounded(),
+          centre().appBackgrounded(),
+        ]);
+        expect(service.shown, hasLength(1));
+        expect(state().pending, isEmpty);
+      },
+    );
+
     test('stories finished before the parent looks are one summary', () async {
       container = make();
       await centre().storyCompleted(_done(StoryId.kite, now));

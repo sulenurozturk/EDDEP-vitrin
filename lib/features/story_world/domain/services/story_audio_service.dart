@@ -15,5 +15,13 @@ abstract interface class StoryAudioService {
   /// Stops any recording that is playing.
   Future<void> stop();
 
+  /// Holds the recording that is playing (the app went out of sight). The
+  /// [playToEnd] call keeps waiting, and time held does not count towards its
+  /// `maxDuration`.
+  Future<void> pause();
+
+  /// Plays a held recording on from where it was held.
+  Future<void> resume();
+
   Future<void> dispose();
 }
