@@ -1,0 +1,44 @@
+name: Flutter
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: flutter-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  analyze-and-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          # The version the tests were last verified with; raise it on purpose.
+          flutter-version: 3.50.1
+          cache: true
+
+      - name: Install packages
+        run: flutter pub get
+
+      # The repository ships without the game's pictures, sounds and films.
+      # Empty folders keep the asset list in pubspec.yaml valid; the tests
+      # answer missing pictures themselves (test/flutter_test_config.dart).
+      - name: Create the asset folders listed in pubspec.yaml
+        run: grep -E '^\s+- assets/' pubspec.yaml | sed -E 's/^\s+- //' | xargs mkdir -p
+
+      # Errors and warnings fail the build. Infos do not: today they are only
+      # the newer Flutter's note that material.dart moved to material_ui.
+      - name: Analyze
+        run: flutter analyze --no-fatal-infos
+
+      - name: Test
+        run: flutter test --timeout 60s
