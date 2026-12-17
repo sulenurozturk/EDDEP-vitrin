@@ -29,6 +29,10 @@ class AudioplayersStoryAudioService implements StoryAudioService {
   String? _playingName;
   bool _disposed = false;
 
+  /// Bumped by [stop]: a [playToEnd] that is still loading when it changes
+  /// must not start (or keep) its sound.
+  int _generation = 0;
+
   double _levelFor(String name) =>
       name == _callToPrayer ? 1 : _songSetting().clamp(0.0, 1.0);
 
@@ -55,9 +59,13 @@ class AudioplayersStoryAudioService implements StoryAudioService {
     String name, {
     Duration maxDuration = const Duration(minutes: 5),
   }) async {
-    if (_disposed) return false;
+    // Each song takes its own generation, so a song abandoned by stop() can
+    // never stop a newer one when it wakes up.
+    final int generation = ++_generation;
+    bool stale() => _disposed || generation != _generation;
+    if (stale()) return false;
     final String? path = await _find(name);
-    if (path == null || _disposed) return false;
+    if (path == null || stale()) return false;
 
     final Completer<void> done = _playing = Completer<void>();
     _playingName = name;
@@ -67,19 +75,27 @@ class AudioplayersStoryAudioService implements StoryAudioService {
       final AudioPlayer player = _player ??= AudioPlayer();
       await player.setReleaseMode(ReleaseMode.stop);
       await player.setVolume(_levelFor(name));
+      if (stale()) return false;
       subscription = player.onPlayerComplete.listen((_) {
         finished = true;
         if (!done.isCompleted) done.complete();
       });
       await player.play(AssetSource(path.replaceFirst('assets/', '')));
+      if (stale()) {
+        // stop() came while the song was still loading: it was a no-op then,
+        // so silence what has just started.
+        finished = false;
+        await player.stop();
+        return false;
+      }
       await done.future.timeout(maxDuration, onTimeout: () {});
     } catch (_) {
       finished = false;
     } finally {
       await subscription?.cancel();
-      _playingName = null;
+      if (identical(_playing, done)) _playingName = null;
     }
-    return finished;
+    return finished && !stale();
   }
 
   /// Applies the parents' song volume to a song that is playing right now.
@@ -95,6 +111,7 @@ class AudioplayersStoryAudioService implements StoryAudioService {
 
   @override
   Future<void> stop() async {
+    _generation++;
     final Completer<void>? playing = _playing;
     if (playing != null && !playing.isCompleted) playing.complete();
     try {

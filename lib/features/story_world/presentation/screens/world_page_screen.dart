@@ -39,6 +39,9 @@ class _WorldPageScreenState extends ConsumerState<WorldPageScreen>
     duration: const Duration(milliseconds: 2600),
   );
   Narrator? _narrator;
+
+  /// True from a door touch until the story it opened is closed again.
+  bool _navigating = false;
   bool _initialised = false;
   bool _reduceMotion = false;
 
@@ -74,11 +77,25 @@ class _WorldPageScreenState extends ConsumerState<WorldPageScreen>
   }
 
   Future<void> _open(StoryPortal portal) async {
-    await _narrator?.cancel();
-    if (!mounted) return;
-    await context.push<void>(
-      AppRoutes.storyLocation(StoryRun(portal.story, chapter: portal.chapter)),
-    );
+    // A second touch while the first is still opening must not push twice.
+    // The flag only covers the moment until the story is on top; after that
+    // this page is no longer current. (It is not held across the push: a
+    // story that leaves with `go` never completes the push's future.)
+    if (_navigating || !(ModalRoute.of(context)?.isCurrent ?? true)) return;
+    _navigating = true;
+    final Future<void> pushed;
+    try {
+      await _narrator?.cancel();
+      if (!mounted) return;
+      pushed = context.push<void>(
+        AppRoutes.storyLocation(
+          StoryRun(portal.story, chapter: portal.chapter),
+        ),
+      );
+    } finally {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _navigating = false);
+    }
+    await pushed;
     if (mounted) unawaited(_ask(const Duration(milliseconds: 600)));
   }
 

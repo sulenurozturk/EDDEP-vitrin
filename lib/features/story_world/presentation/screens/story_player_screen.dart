@@ -30,15 +30,42 @@ class StoryPlayerScreen extends ConsumerStatefulWidget {
   ConsumerState<StoryPlayerScreen> createState() => _StoryPlayerScreenState();
 }
 
-class _StoryPlayerScreenState extends ConsumerState<StoryPlayerScreen> {
+class _StoryPlayerScreenState extends ConsumerState<StoryPlayerScreen>
+    with WidgetsBindingObserver {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
         ref.read(storyPlayerProvider(widget.run).notifier).start();
       }
     });
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  /// A locked or backgrounded phone must not carry on for the child: the story
+  /// waits where it is and no choice is made until the app is back.
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState lifecycle) {
+    if (!mounted) return;
+    // `inactive` (notification shade, an incoming-call banner) is only a
+    // glance away: the story waits only once the app is really out of sight.
+    switch (lifecycle) {
+      case AppLifecycleState.resumed:
+        _controller.resume();
+      case AppLifecycleState.hidden:
+      case AppLifecycleState.paused:
+        _controller.pause();
+      case AppLifecycleState.inactive:
+      case AppLifecycleState.detached:
+        break;
+    }
   }
 
   StoryPlayerController get _controller =>

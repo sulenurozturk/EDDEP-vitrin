@@ -184,6 +184,10 @@ class VideoPlayerStoryClipService implements StoryClipService {
   Completer<void>? _playing;
   bool _disposed = false;
 
+  /// Bumped by [play], [stop] and [release]. A [play] that is still loading
+  /// when it changes must not start, and drops what it just created.
+  int _generation = 0;
+
   Future<bool> _isBundled(String path) async {
     try {
       final AssetManifest manifest = await AssetManifest.loadFromAssetBundle(
@@ -198,10 +202,18 @@ class VideoPlayerStoryClipService implements StoryClipService {
 
   /// The controller of [asset], reused while clips of the same film follow
   /// each other.
-  Future<VideoPlayerController?> _controllerFor(String asset) async {
+  ///
+  /// Returns null when the clip cannot be loaded or [generation] is no longer
+  /// current (a stop or a newer clip came while it was loading).
+  Future<VideoPlayerController?> _controllerFor(
+    String asset,
+    int generation,
+  ) async {
+    bool stale() => _disposed || generation != _generation;
     final VideoPlayerController? held = _current.value;
-    if (held != null && _asset == asset) return held;
+    if (held != null && _asset == asset) return stale() ? null : held;
     await _drop();
+    if (stale()) return null;
     final VideoPlayerController controller = VideoPlayerController.asset(
       asset,
       videoPlayerOptions: VideoPlayerOptions(mixWithOthers: true),
@@ -214,8 +226,12 @@ class VideoPlayerStoryClipService implements StoryClipService {
       await controller.dispose();
       return null;
     }
-    if (_disposed) {
-      await controller.dispose();
+    if (stale()) {
+      try {
+        await controller.dispose();
+      } catch (_) {
+        // Best effort.
+      }
       return null;
     }
     _asset = asset;
@@ -241,10 +257,17 @@ class VideoPlayerStoryClipService implements StoryClipService {
     final ClipSpec spec =
         specs[name] ??
         ClipSpec('assets/videos/seed_story/$name.mp4', Duration.zero);
-    if (_disposed || !await _isBundled(spec.asset)) return false;
-    await stop();
-    final VideoPlayerController? controller = await _controllerFor(spec.asset);
-    if (controller == null || _disposed) return false;
+    if (_disposed) return false;
+    // A newer clip supersedes whatever is playing or still loading.
+    final int generation = ++_generation;
+    bool stale() => _disposed || generation != _generation;
+    if (!await _isBundled(spec.asset) || stale()) return false;
+    _endPlaying();
+    final VideoPlayerController? controller = await _controllerFor(
+      spec.asset,
+      generation,
+    );
+    if (controller == null || stale()) return false;
 
     final Completer<void> done = _playing = Completer<void>();
     bool finished = false;
@@ -263,8 +286,14 @@ class VideoPlayerStoryClipService implements StoryClipService {
     try {
       await controller.setVolume(spec.sound ? _volume().clamp(0.0, 1.0) : 0);
       await controller.seekTo(spec.start);
+      if (stale()) return false;
       controller.addListener(onTick);
       await controller.play();
+      if (stale()) {
+        // stop() or release() came while the clip was starting.
+        finished = false;
+        return false;
+      }
       await done.future.timeout(_longest, onTimeout: () {});
     } catch (_) {
       finished = false;
@@ -287,6 +316,11 @@ class VideoPlayerStoryClipService implements StoryClipService {
 
   @override
   Future<void> stop() async {
+    _generation++;
+    _endPlaying();
+  }
+
+  void _endPlaying() {
     final Completer<void>? playing = _playing;
     if (playing != null && !playing.isCompleted) playing.complete();
   }

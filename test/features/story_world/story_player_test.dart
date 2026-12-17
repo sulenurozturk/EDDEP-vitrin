@@ -1,5 +1,9 @@
+import 'dart:async';
+
 import 'package:eddep/features/awakening_sky/presentation/providers/awakening_sky_providers.dart';
+import 'package:eddep/features/story_world/data/preferences_story_history_repository.dart';
 import 'package:eddep/features/story_world/data/shared_preferences_story_memory_repository.dart';
+import 'package:eddep/features/story_world/domain/story_completion.dart';
 import 'package:eddep/features/story_world/domain/story_world.dart';
 import 'package:eddep/features/story_world/presentation/controllers/story_player_controller.dart';
 import 'package:eddep/features/story_world/presentation/providers/story_providers.dart';
@@ -104,6 +108,25 @@ Future<void> _unmount(WidgetTester tester) async {
   await tester.pump();
 }
 
+/// A voice that always fails, like a broken text-to-speech engine.
+class _BrokenSpeech extends FakeSpeech {
+  @override
+  Future<bool> speak(String text, {double pitch = 1.1}) async {
+    throw StateError('voice is broken');
+  }
+}
+
+/// A memory store whose save finishes only when the test says so.
+class _SlowMemoryRepository extends InMemoryStoryMemoryRepository {
+  final Completer<void> release = Completer<void>();
+
+  @override
+  Future<void> save(Set<StoryId> memories) async {
+    await release.future;
+    await super.save(memories);
+  }
+}
+
 void main() {
   const StoryRun seed = StoryRun(StoryId.seedAndFlower);
 
@@ -156,6 +179,98 @@ void main() {
       await _unmount(tester);
     },
   );
+
+  testWidgets('an error in the voice still ends the story the normal way', (
+    tester,
+  ) async {
+    final _Harness h = await _open(tester, seed, speech: _BrokenSpeech());
+
+    await h.until(() => h.state.finished);
+
+    expect(h.state.dock, isNull);
+    expect(h.state.isSpeaking, isFalse);
+    expect(h.memories, contains(StoryId.seedAndFlower));
+
+    await _unmount(tester);
+  });
+
+  testWidgets('leaving while the memory is being saved still keeps it', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(540, 960);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final _SlowMemoryRepository memories = _SlowMemoryRepository();
+    final InMemoryStoryHistoryRepository history =
+        InMemoryStoryHistoryRepository();
+    final ValueNotifier<bool> shown = ValueNotifier<bool>(true);
+    addTearDown(shown.dispose);
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          speechServiceProvider.overrideWithValue(_BrokenSpeech()),
+          sceneAudioServiceProvider.overrideWithValue(FakeAudio()),
+          storyAudioServiceProvider.overrideWithValue(FakeStoryAudio()),
+          storyClipServiceProvider.overrideWithValue(FakeStoryClips()),
+          storyMemoryRepositoryProvider.overrideWithValue(memories),
+          storyHistoryRepositoryProvider.overrideWithValue(history),
+        ],
+        child: MaterialApp(
+          home: ValueListenableBuilder<bool>(
+            valueListenable: shown,
+            builder: (BuildContext context, bool visible, Widget? child) =>
+                visible ? StoryPlayerScreen(run: seed) : const SizedBox(),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    final ProviderContainer container = ProviderScope.containerOf(
+      tester.element(find.byType(StoryPlayerScreen)),
+    );
+    for (int i = 0; i < 100; i++) {
+      if (container.read(storyPlayerProvider(seed)).finished) break;
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    expect(container.read(storyPlayerProvider(seed)).finished, isTrue);
+
+    // The child leaves while the save is still pending.
+    shown.value = false;
+    await tester.pump();
+    memories.release.complete();
+    await tester.pump(const Duration(seconds: 1));
+
+    expect(tester.takeException(), isNull);
+    expect(memories.load(), contains(StoryId.seedAndFlower));
+    expect(
+      history.load().map((StoryCompletion c) => c.story),
+      <StoryId>[StoryId.seedAndFlower],
+    );
+  });
+
+  testWidgets('while the app is paused Lila does not choose for the child', (
+    tester,
+  ) async {
+    final _Harness h = await _open(tester, seed);
+    await h.until(() => h.state.dock?.enabled ?? false);
+    final String ask = h.state.dock!.id;
+
+    h.controller.pause();
+    await tester.pump(const Duration(minutes: 2));
+    expect(h.state.dock?.id, ask);
+    expect(h.state.dock!.used, isEmpty);
+    expect(h.state.finished, isFalse);
+
+    h.controller.resume();
+    await h.until(
+      () =>
+          h.state.dock == null ||
+          h.state.dock!.id != ask ||
+          h.state.dock!.used.isNotEmpty,
+    );
+
+    await _unmount(tester);
+  });
 
   testWidgets('seed story: without a choice Lila hints and carries on', (
     tester,

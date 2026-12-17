@@ -51,13 +51,13 @@ class _FakeAudio implements SceneAudioService {
   Future<void> dispose() async {}
 }
 
-Widget _app(_FakeSpeech speech, _FakeAudio audio) {
+Widget _app(_FakeSpeech speech, _FakeAudio audio, {VoidCallback? onOpenMap}) {
   return ProviderScope(
     overrides: [
       speechServiceProvider.overrideWithValue(speech),
       sceneAudioServiceProvider.overrideWithValue(audio),
     ],
-    child: const MaterialApp(home: AwakeningSkyScreen()),
+    child: MaterialApp(home: AwakeningSkyScreen(onOpenMap: onOpenMap)),
   );
 }
 
@@ -78,7 +78,8 @@ void main() {
 
     final _FakeSpeech speech = _FakeSpeech();
     final _FakeAudio audio = _FakeAudio();
-    await tester.pumpWidget(_app(speech, audio));
+    int opened = 0;
+    await tester.pumpWidget(_app(speech, audio, onOpenMap: () => opened++));
     await tester.pump();
 
     // Light and clouds first: nothing is said during dawn and descent.
@@ -116,6 +117,13 @@ void main() {
     await tester.tap(find.byType(TouchFlower));
     await tester.pump(const Duration(seconds: 2));
     expect(audio.chimes, 2);
+
+    // Lila celebrates, then the map opens once, however often it was touched.
+    expect(opened, 0);
+    await tester.pump(const Duration(seconds: 1));
+    expect(opened, 1);
+    await tester.pump(const Duration(seconds: 5));
+    expect(opened, 1);
 
     await _unmount(tester);
     expect(audio.stops, greaterThan(0));
