@@ -1,5 +1,10 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
+
+import '../../../app/router/app_routes.dart';
 
 import '../domain/awakening_phase.dart';
 import '../domain/sky_timeline.dart';
@@ -13,8 +18,18 @@ import 'widgets/lila_character.dart';
 import 'widgets/touch_flower.dart';
 
 /// Scene 1 – the sky wakes up, the camera glides down and Lila says hello.
+///
+/// This drawn scene is also the last fallback of the opening when no film can
+/// be played, so it must lead on by itself: once Lila has invited the child,
+/// the first touch on the flower opens the map after Lila's little hop.
 class AwakeningSkyScreen extends ConsumerStatefulWidget {
-  const AwakeningSkyScreen({super.key});
+  const AwakeningSkyScreen({super.key, this.onOpenMap});
+
+  /// Called to leave for the map; defaults to the map journey route.
+  final VoidCallback? onOpenMap;
+
+  /// How long Lila celebrates the touch before the map opens.
+  static const Duration leaveAfterTouch = Duration(seconds: 3);
 
   @override
   ConsumerState<AwakeningSkyScreen> createState() => _AwakeningSkyScreenState();
@@ -31,6 +46,7 @@ class _AwakeningSkyScreenState extends ConsumerState<AwakeningSkyScreen>
   late bool _reduceMotion;
   late SkyTimeline _timeline;
   bool _initialised = false;
+  Timer? _leaveTimer;
 
   @override
   void didChangeDependencies() {
@@ -53,8 +69,23 @@ class _AwakeningSkyScreenState extends ConsumerState<AwakeningSkyScreen>
     });
   }
 
+  /// A touch always makes Lila hop; after her invitation it also leads on.
+  void _touchFlower() {
+    ref.read(awakeningSkyControllerProvider.notifier).touchFlower();
+    if (_leaveTimer != null) return; // already on the way to the map
+    final AwakeningPhase phase = ref.read(awakeningSkyControllerProvider).phase;
+    if (!phase.isAtLeast(AwakeningPhase.flowerReady)) return;
+    _leaveTimer = Timer(AwakeningSkyScreen.leaveAfterTouch, _openMap);
+  }
+
+  void _openMap() {
+    if (!mounted) return;
+    (widget.onOpenMap ?? () => context.go(AppRoutes.mapJourney))();
+  }
+
   @override
   void dispose() {
+    _leaveTimer?.cancel();
     _cycle.dispose();
     _light.dispose();
     super.dispose();
@@ -119,9 +150,7 @@ class _AwakeningSkyScreenState extends ConsumerState<AwakeningSkyScreen>
                       appearDuration: _timeline.flowerAppear,
                       cycle: _cycle,
                       moving: !_reduceMotion,
-                      onTouch: ref
-                          .read(awakeningSkyControllerProvider.notifier)
-                          .touchFlower,
+                      onTouch: _touchFlower,
                     );
                   },
                 ),

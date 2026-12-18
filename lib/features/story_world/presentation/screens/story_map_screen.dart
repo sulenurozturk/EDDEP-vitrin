@@ -57,6 +57,9 @@ class StoryMapScreen extends ConsumerStatefulWidget {
 
 class _StoryMapScreenState extends ConsumerState<StoryMapScreen> {
   Narrator? _narrator;
+
+  /// True from a door touch until the page it opened is closed again.
+  bool _navigating = false;
   bool _initialised = false;
   bool _reduceMotion = false;
   ScrollController? _scroll;
@@ -110,15 +113,27 @@ class _StoryMapScreenState extends ConsumerState<StoryMapScreen> {
   }
 
   Future<void> _visit(StoryWorld world) async {
-    widget.onVisit?.call();
-    await _narrator?.cancel();
-    if (!mounted) return;
-    final StoryId? direct = StoryScripts.directStoryOf(world);
-    await context.push<void>(
-      direct == null
-          ? AppRoutes.worldPage(world)
-          : AppRoutes.storyLocation(StoryRun(direct)),
-    );
+    // A second touch while the first is still opening must not push twice.
+    // The flag only covers the moment until the new page is on top; after
+    // that this page is no longer current. (It is not held across the push:
+    // a story that leaves with `go` never completes the push's future.)
+    if (_navigating || !(ModalRoute.of(context)?.isCurrent ?? true)) return;
+    _navigating = true;
+    final Future<void> pushed;
+    try {
+      widget.onVisit?.call();
+      await _narrator?.cancel();
+      if (!mounted) return;
+      final StoryId? direct = StoryScripts.directStoryOf(world);
+      pushed = context.push<void>(
+        direct == null
+            ? AppRoutes.worldPage(world)
+            : AppRoutes.storyLocation(StoryRun(direct)),
+      );
+    } finally {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _navigating = false);
+    }
+    await pushed;
     if (mounted) {
       unawaited(
         _speak(const <String>[

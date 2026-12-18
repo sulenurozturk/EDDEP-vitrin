@@ -184,6 +184,16 @@ class VideoPlayerStoryClipService implements StoryClipService {
   Completer<void>? _playing;
   bool _disposed = false;
 
+  /// Bumped by [play], [stop] and [release]. A [play] that is still loading
+  /// when it changes must not start, and drops what it just created.
+  int _generation = 0;
+
+  /// Set by [pause]: the clip is held and its playing time stands still.
+  bool _paused = false;
+
+  /// Measures how long the current clip has really played (not while held).
+  Stopwatch? _clock;
+
   Future<bool> _isBundled(String path) async {
     try {
       final AssetManifest manifest = await AssetManifest.loadFromAssetBundle(
@@ -198,10 +208,18 @@ class VideoPlayerStoryClipService implements StoryClipService {
 
   /// The controller of [asset], reused while clips of the same film follow
   /// each other.
-  Future<VideoPlayerController?> _controllerFor(String asset) async {
+  ///
+  /// Returns null when the clip cannot be loaded or [generation] is no longer
+  /// current (a stop or a newer clip came while it was loading).
+  Future<VideoPlayerController?> _controllerFor(
+    String asset,
+    int generation,
+  ) async {
+    bool stale() => _disposed || generation != _generation;
     final VideoPlayerController? held = _current.value;
-    if (held != null && _asset == asset) return held;
+    if (held != null && _asset == asset) return stale() ? null : held;
     await _drop();
+    if (stale()) return null;
     final VideoPlayerController controller = VideoPlayerController.asset(
       asset,
       videoPlayerOptions: VideoPlayerOptions(mixWithOthers: true),
@@ -214,8 +232,12 @@ class VideoPlayerStoryClipService implements StoryClipService {
       await controller.dispose();
       return null;
     }
-    if (_disposed) {
-      await controller.dispose();
+    if (stale()) {
+      try {
+        await controller.dispose();
+      } catch (_) {
+        // Best effort.
+      }
       return null;
     }
     _asset = asset;
@@ -241,12 +263,21 @@ class VideoPlayerStoryClipService implements StoryClipService {
     final ClipSpec spec =
         specs[name] ??
         ClipSpec('assets/videos/seed_story/$name.mp4', Duration.zero);
-    if (_disposed || !await _isBundled(spec.asset)) return false;
-    await stop();
-    final VideoPlayerController? controller = await _controllerFor(spec.asset);
-    if (controller == null || _disposed) return false;
+    if (_disposed) return false;
+    // A newer clip supersedes whatever is playing or still loading.
+    final int generation = ++_generation;
+    bool stale() => _disposed || generation != _generation;
+    if (!await _isBundled(spec.asset) || stale()) return false;
+    _endPlaying();
+    final VideoPlayerController? controller = await _controllerFor(
+      spec.asset,
+      generation,
+    );
+    if (controller == null || stale()) return false;
 
     final Completer<void> done = _playing = Completer<void>();
+    final Stopwatch clock = _clock = Stopwatch();
+    if (!_paused) clock.start();
     bool finished = false;
 
     void onTick() {
@@ -263,9 +294,17 @@ class VideoPlayerStoryClipService implements StoryClipService {
     try {
       await controller.setVolume(spec.sound ? _volume().clamp(0.0, 1.0) : 0);
       await controller.seekTo(spec.start);
+      if (stale()) return false;
       controller.addListener(onTick);
       await controller.play();
-      await done.future.timeout(_longest, onTimeout: () {});
+      if (stale()) {
+        // stop() or release() came while the clip was starting.
+        finished = false;
+        return false;
+      }
+      // Started while the app was out of sight: hold it until it is back.
+      if (_paused) await controller.pause();
+      await _untilPlayed(done, clock);
     } catch (_) {
       finished = false;
     } finally {
@@ -282,11 +321,61 @@ class VideoPlayerStoryClipService implements StoryClipService {
     return finished;
   }
 
+  /// Waits for [done], giving up once the clip has played for [_longest].
+  /// Time held by [pause] does not count: the clock stands still meanwhile.
+  Future<void> _untilPlayed(Completer<void> done, Stopwatch clock) async {
+    while (!done.isCompleted) {
+      final Duration left = _longest - clock.elapsed;
+      if (left <= Duration.zero) return;
+      await done.future.timeout(
+        _paused ? const Duration(seconds: 1) : left,
+        onTimeout: () {},
+      );
+    }
+  }
+
   @override
   Widget buildView() => _ClipView(current: _current);
 
   @override
   Future<void> stop() async {
+    _generation++;
+    _endPlaying();
+  }
+
+  @override
+  Future<void> pause() async {
+    if (_disposed || _paused) return;
+    _paused = true;
+    _clock?.stop();
+    if (!_isPlaying) return;
+    try {
+      await _current.value?.pause();
+    } catch (_) {
+      // Best effort.
+    }
+  }
+
+  @override
+  Future<void> resume() async {
+    if (_disposed || !_paused) return;
+    _paused = false;
+    _clock?.start();
+    if (!_isPlaying) return;
+    try {
+      await _current.value?.play();
+    } catch (_) {
+      // Best effort.
+    }
+  }
+
+  /// A clip is under way (not finished, not stopped).
+  bool get _isPlaying {
+    final Completer<void>? playing = _playing;
+    return playing != null && !playing.isCompleted;
+  }
+
+  void _endPlaying() {
     final Completer<void>? playing = _playing;
     if (playing != null && !playing.isCompleted) playing.complete();
   }

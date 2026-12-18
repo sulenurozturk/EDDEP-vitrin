@@ -38,6 +38,15 @@ class FakeStoryAudio implements StoryAudioService {
     if (playing != null && !playing.isCompleted) playing.complete();
   }
 
+  int pauses = 0;
+  int resumes = 0;
+
+  @override
+  Future<void> pause() async => pauses++;
+
+  @override
+  Future<void> resume() async => resumes++;
+
   @override
   Future<void> dispose() async {}
 }

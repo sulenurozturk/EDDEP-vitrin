@@ -20,6 +20,13 @@ abstract interface class StoryClipService {
   /// Stops the clip that is playing. The last shown frame stays on screen.
   Future<void> stop();
 
+  /// Holds the clip that is playing (the app went out of sight). The [play]
+  /// call keeps waiting, and time held does not count towards its limit.
+  Future<void> pause();
+
+  /// Plays a held clip on from where it was held.
+  Future<void> resume();
+
   /// Stops and takes the film off the screen, freeing its resources.
   Future<void> release();
 

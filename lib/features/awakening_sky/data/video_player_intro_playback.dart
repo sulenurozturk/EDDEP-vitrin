@@ -8,7 +8,13 @@ import '../domain/services/intro_video_playback.dart';
 
 /// [IntroVideoPlayback] backed by the `video_player` plugin (with
 /// `video_player_win` on Windows). The clip is bundled as an asset.
-class VideoPlayerIntroPlayback implements IntroVideoPlayback {
+///
+/// The film is paused while the app is in the background and goes on when it
+/// comes back; waiting for a part of the film follows the film's own position,
+/// never the wall clock.
+class VideoPlayerIntroPlayback
+    with WidgetsBindingObserver
+    implements IntroVideoPlayback {
   /// [volume] is the sound level of the film (0..1), read when it is
   /// prepared. Silent by default; a film with Lila's voice passes the parents'
   /// speech volume.
@@ -24,6 +30,17 @@ class VideoPlayerIntroPlayback implements IntroVideoPlayback {
   VideoPlayerController? _controller;
   Completer<void>? _pending;
   bool _disposed = false;
+
+  /// How long the position may stand still (while the app is in front) before
+  /// the decoder counts as stuck and the wait gives up.
+  static const Duration stallLimit = Duration(seconds: 10);
+
+  /// The app is not in front: the film is held and time does not count.
+  bool _inBackground = false;
+
+  /// The film was playing when the app left; it goes on when it is back.
+  bool _pausedByLifecycle = false;
+  bool _observing = false;
 
   @override
   double get aspectRatio {
@@ -48,10 +65,41 @@ class VideoPlayerIntroPlayback implements IntroVideoPlayback {
       if (_disposed) return false;
       await controller.setVolume(_volume().clamp(0.0, 1.0));
       await controller.setLooping(false);
+      if (controller.value.isInitialized && !_observing) {
+        _observing = true;
+        WidgetsBinding.instance.addObserver(this);
+      }
       return controller.value.isInitialized;
     } catch (_) {
       await _release();
       return false;
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final VideoPlayerController? controller = _controller;
+    if (controller == null || _disposed) return;
+    if (state == AppLifecycleState.resumed) {
+      _inBackground = false;
+      if (_pausedByLifecycle) {
+        _pausedByLifecycle = false;
+        unawaited(_safely(controller.play));
+      }
+      return;
+    }
+    _inBackground = true;
+    if (controller.value.isPlaying) {
+      _pausedByLifecycle = true;
+      unawaited(_safely(controller.pause));
+    }
+  }
+
+  Future<void> _safely(Future<void> Function() action) async {
+    try {
+      await action();
+    } catch (_) {
+      // Best effort.
     }
   }
 
@@ -87,6 +135,7 @@ class VideoPlayerIntroPlayback implements IntroVideoPlayback {
     final VideoPlayerController? controller = _controller;
     if (controller == null || _disposed) return;
     _cancelPending();
+    _pausedByLifecycle = false;
     try {
       await controller.pause();
       await controller.seekTo(position);
@@ -100,6 +149,7 @@ class VideoPlayerIntroPlayback implements IntroVideoPlayback {
     if (controller == null || _disposed) return;
     _cancelPending();
     final Completer<void> done = _pending = Completer<void>();
+    Timer? watchdog;
 
     void onTick() {
       final VideoPlayerValue value = controller.value;
@@ -119,18 +169,35 @@ class VideoPlayerIntroPlayback implements IntroVideoPlayback {
       }
       controller.addListener(onTick);
       await controller.play();
-      final Duration start = from ?? Duration.zero;
-      await done.future.timeout(
-        to - start + const Duration(seconds: 3),
-        onTimeout: () {},
-      );
+      if (_inBackground && !_disposed) {
+        // The app left while the film was starting: hold it until it is back.
+        _pausedByLifecycle = true;
+        await controller.pause();
+      }
+      // Follows the film's position, not the clock: only a decoder whose
+      // position stands still for [stallLimit] while the app is in front is
+      // given up on. Time in the background does not count.
+      final Stopwatch still = Stopwatch()..start();
+      Duration lastPosition = controller.value.position;
+      watchdog = Timer.periodic(const Duration(milliseconds: 500), (_) {
+        final Duration position = controller.value.position;
+        if (_inBackground || position != lastPosition) {
+          lastPosition = position;
+          still.reset();
+        } else if (still.elapsed >= stallLimit && !done.isCompleted) {
+          done.complete();
+        }
+      });
+      await done.future;
     } catch (_) {
       // Fall through and pause.
     } finally {
+      watchdog?.cancel();
       controller.removeListener(onTick);
     }
     // A newer request took over: it owns the playback state now.
     if (_disposed || !identical(_pending, done)) return;
+    _pausedByLifecycle = false;
     try {
       await controller.pause();
     } catch (_) {
@@ -147,6 +214,11 @@ class VideoPlayerIntroPlayback implements IntroVideoPlayback {
   Future<void> _release() async {
     final VideoPlayerController? controller = _controller;
     _controller = null;
+    _pausedByLifecycle = false;
+    if (_observing) {
+      _observing = false;
+      WidgetsBinding.instance.removeObserver(this);
+    }
     try {
       await controller?.dispose();
     } catch (_) {

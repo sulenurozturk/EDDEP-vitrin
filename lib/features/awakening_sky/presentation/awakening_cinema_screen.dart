@@ -194,7 +194,7 @@ class _AwakeningCinemaScreenState extends ConsumerState<AwakeningCinemaScreen>
 
   @override
   Widget build(BuildContext context) {
-    if (_failed) return const AwakeningSkyScreen();
+    if (_failed) return AwakeningSkyScreen(onOpenMap: widget.onOpenMap);
 
     final AwakeningSkyState scene = ref.watch(awakeningSkyControllerProvider);
     final IntroVideoPlayback video = ref.watch(introVideoPlaybackProvider);
